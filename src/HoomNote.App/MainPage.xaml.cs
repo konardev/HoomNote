@@ -338,6 +338,7 @@ public sealed partial class MainPage : Page
         VerticalAlignment = CanvasVerticalAlignment.Center
     };
     private readonly Dictionary<Guid, Guid> _tabPageSelections = [];
+    private readonly DocumentViewportMemory _documentViewports = new();
     private readonly Dictionary<Guid, bool> _temporaryGridVisibilityByDocument = [];
     private IReadOnlyList<Guid>? _pageDragOrder;
     private readonly List<CanvasObject> _selectedObjects = [];
@@ -2269,6 +2270,7 @@ public sealed partial class MainPage : Page
         _documentHistories.Remove(target.Id);
         RemoveCachedDocument(target.Id);
         _tabPageSelections.Remove(target.Id);
+        _documentViewports.Forget(target.Id);
         _userPreferences.DocumentFolders.Remove(target.Id.ToString("D"));
         _userPreferences.DocumentColors.Remove(target.Id.ToString("D"));
         _userPreferences.NotebookOrder.RemoveAll(id => id.Equals(target.Id.ToString("D"), StringComparison.OrdinalIgnoreCase));
@@ -2470,6 +2472,31 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private void RememberDocumentViewport()
+    {
+        if (_document is null) return;
+        if (_page is null || _fitPending)
+        {
+            _documentViewports.Forget(_document.Id);
+            return;
+        }
+        _documentViewports.Remember(_document.Id, _page.Id, _zoom, _pan.X, _pan.Y);
+    }
+
+    private void RestoreDocumentViewport(Guid documentId, NotePage? page)
+    {
+        if (page is null || !_documentViewports.TryRecall(
+                documentId, page.Id, _minimumZoom, _maximumZoom, out var viewport)) return;
+        _zoom = viewport.Zoom;
+        _wheelZoomTarget = _zoom;
+        _wheelZoomStart = _zoom;
+        _pan = new Vector2((float)viewport.PanX, (float)viewport.PanY);
+        _fitPending = false;
+        ClampHorizontalPan();
+        UpdateZoomText();
+        InvalidateCanvas();
+    }
+
     private void SelectRequestedDocumentPage(Guid? pageId)
     {
         if (pageId is not { } selectedPageId || _document is null) return;
@@ -2637,6 +2664,7 @@ public sealed partial class MainPage : Page
             if (fromCache) TouchOpenDocument(id);
             if (_document is not null)
             {
+                RememberDocumentViewport();
                 var knownPointCount = _openDocumentPointCounts.TryGetValue(
                     _document.Id, out var currentPointCount)
                     ? currentPointCount
@@ -2700,6 +2728,7 @@ public sealed partial class MainPage : Page
                     selectedPage, radius: 2, previewToken);
             }
             SelectPage(selectedPage);
+            RestoreDocumentViewport(loaded.Id, selectedPage);
             bindElapsed = MillisecondsSince(stageStarted);
             var elapsed = MillisecondsSince(started);
             DiagnosticsLog.Info("document.load_completed",
@@ -2953,6 +2982,7 @@ public sealed partial class MainPage : Page
         NotebookTabs.TabItems.Remove(tab);
         _updatingTabs = false;
         _tabPageSelections.Remove(documentId);
+        _documentViewports.Forget(documentId);
         if (!wasSelected)
         {
             RemoveCachedDocument(documentId);
@@ -2967,6 +2997,7 @@ public sealed partial class MainPage : Page
             _updatingTabs = false;
             await LoadDocumentAsync(nextDocumentId);
             RemoveCachedDocument(documentId);
+            _documentViewports.Forget(documentId);
             SelectLibraryDocument(nextDocumentId);
             return;
         }
@@ -3009,6 +3040,7 @@ public sealed partial class MainPage : Page
             await SaveNowAsync();
             if (_document is null) return;
             if (_page is not null) _tabPageSelections[_document.Id] = _page.Id;
+            RememberDocumentViewport();
 
             _updatingTabs = true;
             NotebookTabs.SelectedItem = null;
@@ -3047,6 +3079,7 @@ public sealed partial class MainPage : Page
         {
             sender.TabItems.Remove(tab);
             _tabPageSelections.Remove(closingId);
+            _documentViewports.Forget(closingId);
             _temporaryGridVisibilityByDocument.Remove(closingId);
             RemoveCachedDocument(closingId);
             return;
@@ -3060,6 +3093,7 @@ public sealed partial class MainPage : Page
         if (nextTab is not null) sender.SelectedItem = nextTab;
         _updatingTabs = false;
         _tabPageSelections.Remove(closingId);
+        _documentViewports.Forget(closingId);
         _temporaryGridVisibilityByDocument.Remove(closingId);
         StatusText.Text = "Closing notebook…";
         await Task.Yield();
@@ -3072,6 +3106,7 @@ public sealed partial class MainPage : Page
                     _tabPageSelections.GetValueOrDefault(nextDocumentId) is { } pageId &&
                     pageId != Guid.Empty ? pageId : null);
                 RemoveCachedDocument(closingId);
+                _documentViewports.Forget(closingId);
                 SelectLibraryDocument(nextDocumentId);
             }
             else
